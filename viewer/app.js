@@ -695,25 +695,8 @@ async function submitGhostBlock() {
   catch { showToast('Block saved. Reload to see the latest blocks.', null); }
 }
 
-// Interstitial + button — creates a ghost block after the target block
-document.addEventListener('click', (e) => {
-  const addBtn = e.target.closest('.block-insert');
-  if (addBtn) {
-    e.stopPropagation();
-    e.preventDefault();
-    const blockEl = addBtn.dataset.afterBlockId
-      ? document.querySelector(`.block[data-block-id="${addBtn.dataset.afterBlockId}"]`)
-      : addBtn.previousElementSibling;
-    if (blockEl) createGhostBlock(blockEl);
-  }
-});
-
-document.addEventListener('click', e => {
-  if (e.target.closest('button, a, textarea, input, .ghost-block')) return;
-  const selected = e.target.closest('.block[data-block-id]');
-  document.querySelectorAll('.block-selected').forEach(el => el.classList.remove('block-selected'));
-  selected?.classList.add('block-selected');
-});
+// (The .block-insert interstitial click delegate was removed with the
+// button row — block creation is context-menu only.)
 
 // Block context menu — right-click or long-press
 let blockCtxTarget = null;
@@ -1813,27 +1796,11 @@ function wirePageRefs() {
 }
 
 // ─── Interstitial + dividers ────────────────────────────────
-// Injects a thin + button between blocks. On desktop: hover to reveal.
-// On mobile: always visible (thin hit target).
+// Block creation lives in the right-click / long-press context menu.
+// This only strips button rows injected by a stale service-worker cache
+// during the v0.0.48 rollout — safe to remove once caches have rotated.
 function wireBlockInterstials() {
   document.querySelectorAll('.block-insert, .block-actions').forEach(el => el.remove());
-  document.querySelectorAll('.blocks .block[data-block-id]').forEach(block => {
-    const actions = document.createElement('div');
-    actions.className = 'block-actions';
-    actions.innerHTML = '<button type="button" data-new>+ New block</button><button type="button" data-child>↳ New sub-block</button><button type="button" data-more aria-label="More block actions">•••</button>';
-    actions.addEventListener('dblclick', e => e.stopPropagation());
-    actions.addEventListener('click', e => {
-      e.stopPropagation();
-      if (e.target.closest('[data-new]')) createGhostBlock(block);
-      else if (e.target.closest('[data-child]')) createGhostBlock(block, true);
-      else if (e.target.closest('[data-more]')) {
-        const rect = e.target.getBoundingClientRect();
-        showBlockCtxMenu(block, rect.left, rect.bottom);
-      }
-    });
-    actions.querySelector('[data-child]').disabled = Number(block.className.match(/block-level-(\d+)/)?.[1] || 0) >= 5;
-    block.append(actions);
-  });
 }
 
 // ─── Pins (localStorage) ────────────────────────────────────
