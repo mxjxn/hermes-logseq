@@ -59,7 +59,8 @@ function mtimeForTitle(title) {
 // Curation attribute, read straight from the file's property zone (lines
 // before the first bullet). File-based on purpose: logseqd's index doesn't
 // retract removed properties, and this needs to reflect removals instantly.
-// Only `position` is ever exposed — other properties stay behind the gate.
+// Only `position`, `article` and `author` are ever exposed — other
+// properties stay behind the gate.
 function propForTitle(title, key) {
   try {
     const safe = title.replace(/\//g, "___");
@@ -85,6 +86,12 @@ function articleForTitle(title) {
   return propForTitle(title, "article") === "true";
 }
 
+// `author::` names the writer of a page (e.g. Pickles' posts) — exposed so
+// the reader can group and byline non-Max authors.
+function authorForTitle(title) {
+  return propForTitle(title, "author");
+}
+
 const REF_RE = /\[\[([^\]\|]+)(?:\|[^\]]*)?\]\]/g;
 function extractRefs(blocks) {
   const refs = new Set();
@@ -101,10 +108,12 @@ async function handlePages() {
   const wl = await fetchWhitelist();
   const pages = [...wl].map((title) => {
     const position = positionForTitle(title);
+    const author = authorForTitle(title);
     return {
       title,
       mtime: mtimeForTitle(title),
       ...(position ? { position } : {}),
+      ...(author ? { author } : {}),
       ...(articleForTitle(title) ? { article: true } : {}),
     };
   });
@@ -118,7 +127,8 @@ async function handlePage(title) {
   const data = await logseqdJson(`/page/${encodeURIComponent(title)}`);
   const refs = extractRefs(data.blocks || []);
   const publicRefs = refs.filter((r) => wl.has(r));
-  return { title, blocks: data.blocks || [], publicRefs };
+  const author = authorForTitle(title);
+  return { title, blocks: data.blocks || [], publicRefs, ...(author ? { author } : {}) };
 }
 
 async function handleSearch(q) {
@@ -135,6 +145,66 @@ async function handleSearch(q) {
 async function handleRecent(n) {
   const all = await handlePages();
   return { pages: all.pages.slice(0, n) };
+}
+
+// ---------- atom feed ----------
+// Optional subscribe surface: /public/feed?author=<name> filters the
+// whitelist listing by the exposed author property. Whitelist rules apply —
+// private pages never appear here.
+function xmlEsc(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function feedSummary(blocks) {
+  for (const b of blocks) {
+    const c = String(b["block/content"] || "").trim();
+    if (!c || c.startsWith("#") || c.startsWith("```") || /^[\w -]+::/.test(c) || /^-+$/.test(c)) continue;
+    return c
+      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, r, l) => (l || r).trim())
+      .replace(/\s+/g, " ")
+      .slice(0, 280);
+  }
+  return "";
+}
+
+async function handleFeed(authorFilter) {
+  const all = await handlePages();
+  let pages = all.pages;
+  if (authorFilter) pages = pages.filter((p) => String(p.author || "") === authorFilter);
+  pages = pages.slice(0, 20);
+  const base = "https://notes.mxjxn.com";
+  const items = await Promise.all(pages.map(async (p) => {
+    let summary = "";
+    try {
+      summary = feedSummary((await logseqdJson(`/page/${encodeURIComponent(p.title)}`)).blocks || []);
+    } catch { /* upstream hiccup — entry ships without summary */ }
+    return { p, summary };
+  }));
+  const iso = (sec) => new Date((sec || 0) * 1000).toISOString();
+  const updated = items.length ? iso(items[0].p.mtime) : new Date(0).toISOString();
+  const self = `${base}/api/public/feed${authorFilter ? `?author=${encodeURIComponent(authorFilter)}` : ""}`;
+  const entries = items.map(({ p, summary }) => `
+  <entry>
+    <id>tag:notes.mxjxn.com,2026:${xmlEsc(p.title)}</id>
+    <title>${xmlEsc(p.title)}</title>
+    <link rel="alternate" type="text/html" href="${base}/p/${encodeURIComponent(p.title)}"/>
+    <updated>${iso(p.mtime)}</updated>
+    ${p.author ? `<author><name>${xmlEsc(p.author)}</name></author>` : ""}
+    <summary>${xmlEsc(summary)}</summary>
+  </entry>`).join("");
+  return `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>${xmlEsc(authorFilter ? `mxjxn / notes — ${authorFilter}` : "mxjxn / notes")}</title>
+  <subtitle>public surface of a private graph</subtitle>
+  <id>${base}/</id>
+  <link rel="self" href="${xmlEsc(self)}"/>
+  <link href="${base}/"/>
+  <updated>${updated}</updated>
+  <generator>logseq-public-gate</generator>${entries}
+</feed>
+`;
 }
 
 // ---------- server ----------
@@ -166,6 +236,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (parts.length === 2 && parts[1] === "recent") {
       return send(200, await handleRecent(Math.min(parseInt(url.searchParams.get("n") || "10", 10) || 10, 50)));
+    }
+    if (parts.length === 2 && parts[1] === "feed") {
+      const author = (url.searchParams.get("author") || "").trim();
+      const xml = await handleFeed(author);
+      res.writeHead(200, {
+        "Content-Type": "application/atom+xml; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+      });
+      return res.end(xml);
     }
     if (parts.length >= 2 && parts[1] === "page") {
       const title = decodeURIComponent(parts.slice(2).join("/"));
