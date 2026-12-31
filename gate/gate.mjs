@@ -217,7 +217,9 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(body));
   };
 
-  if (req.method !== "GET") return send(405, { error: "read-only" });
+  // GET + HEAD only (HEAD handled by Node: headers only, no body). Anything
+  // that could write returns 405 — the service stays read-only.
+  if (req.method !== "GET" && req.method !== "HEAD") return send(405, { error: "read-only" });
 
   const url = new URL(req.url, `http://${HOST}`);
   const parts = url.pathname.split("/").filter(Boolean); // ["public", ...]
